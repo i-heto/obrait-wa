@@ -97,6 +97,7 @@ async function authState() {
 /* ---------- socket ---------- */
 let pendingPairing = false;
 let sockGen = 0;
+let lastEnsureReset = 0;
 
 /* Close the live socket (if any) and wait for it to be gone, then wipe credentials. */
 async function resetSession() {
@@ -243,7 +244,17 @@ tick(); setInterval(tick, 4000);
       return json(res, 200, { hasQr: !!currentQr, qr: currentQr || null, state: state().state, me: state().me, registered: state().registered });
     }
     if (sub === "/ensure") {
-      try { if (!sock) await startSocket(); } catch (e) {}
+      try {
+        const registered = !!(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered);
+        if (!sock && !registered) {
+          const t = Date.now();
+          if (!lastEnsureReset || t - lastEnsureReset > 45000) {
+            lastEnsureReset = t;
+            await resetSession();
+          }
+          await startSocket();
+        }
+      } catch (e) {}
       return json(res, 200, state());
     }
     return json(res, 404, { error: "not found" });
