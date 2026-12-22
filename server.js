@@ -15,6 +15,7 @@ const {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
   DisconnectReason,
+  Browsers,
   initAuthCreds,
   BufferJSON,
 } = require("@whiskeysockets/baileys");
@@ -95,10 +96,16 @@ async function authState() {
 
 /* ---------- socket ---------- */
 let pendingPairing = false;
+let sockGen = 0;
 
-/* Wipe stored credentials so a pair request always starts clean. */
+/* Close the live socket (if any) and wait for it to be gone, then wipe credentials. */
 async function resetSession() {
-  if (sock) { try { sock.end(undefined); } catch (e) {} sock = null; }
+  const old = sock;
+  sock = null;
+  if (old) {
+    try { old.end(undefined); } catch (e) {}
+    await new Promise((r) => setTimeout(r, 800));
+  }
   currentQr = null;
   if (STORE === "turso") {
     const { createClient } = require("@libsql/client");
@@ -117,23 +124,24 @@ async function startSocket() {
   starting = (async () => {
     const { state, saveCreds } = await authState();
     const { version } = await fetchLatestBaileysVersion();
+    const gen = ++sockGen;
     const s = makeWASocket({
       version,
       auth: state,
       logger: log,
       printQRInTerminal: false,
-      browser: ["Obrait", "Chrome", "1.0.0"],
+      browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: false,
     });
     s.ev.on("creds.update", saveCreds);
     s.ev.on("connection.update", async (u) => {
       if (u.qr) {
         currentQr = u.qr;
-        console.log("qr");
+        console.log("qr", gen);
       }
       if (u.connection === "open") {
         currentQr = null;
-        console.log("open", (s.user && s.user.id) || "");
+        console.log("open", gen, (s.user && s.user.id) || "");
       }
       if (u.connection === "close") {
         const code = u.lastDisconnect && u.lastDisconnect.error && u.lastDisconnect.error.output
@@ -141,15 +149,16 @@ async function startSocket() {
           : null;
         const loggedOut = code === DisconnectReason.loggedOut;
         const wasRegistered = !!(s.authState && s.authState.creds && s.authState.creds.registered);
-        console.log("close", JSON.stringify({ code, loggedOut, wasRegistered, pendingPairing }));
+        console.log("close", JSON.stringify({ gen, code, loggedOut, wasRegistered, pendingPairing }));
+        // only the live socket may clear or replace the global state
+        if (sock !== s) return;
         sock = null;
         starting = null;
-        // never churn a socket while a pairing is in flight, and only reconnect a paired session
         if (!loggedOut && wasRegistered && !pendingPairing) {
-          setTimeout(() => { if (!pendingPairing) startSocket().catch(() => {}); }, 3000);
+          setTimeout(() => { if (!pendingPairing && !sock) startSocket().catch(() => {}); }, 3000);
         }
       }
-      if (u.connection === "connecting") console.log("connecting");
+      if (u.connection === "connecting") console.log("connecting", gen);
     });
     sock = s;
     starting = null;
@@ -212,17 +221,19 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req);
     const number = String(body.number || body.phone || "").replace(/\D/g, "");
     if (number.length < 8 || number.length > 15) return json(res, 400, { error: "valid number required" });
+    if (pendingPairing) return json(res, 409, { error: "pairing already in progress", state: state() });
     try {
+      pendingPairing = true;
       await resetSession();
       const s = await startSocket();
-      await new Promise((r) => setTimeout(r, 2500));
-      pendingPairing = true;
       const code = await s.requestPairingCode(number);
-      pendingPairing = false;
+      console.log("pair code issued", number.slice(0, 4) + "***", String(code).length);
       return json(res, 200, { code, number, validForSeconds: 120, state: state() });
     } catch (e) {
-      pendingPairing = false;
+      console.log("pair code error", String((e && e.message) || e).slice(0, 120));
       return json(res, 500, { error: String((e && e.message) || e), state: state() });
+    } finally {
+      pendingPairing = false;
     }
   }
 
