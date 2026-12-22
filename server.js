@@ -346,13 +346,27 @@ tick(); setInterval(tick, 4000);
       while (connState !== "open" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 400));
       if (connState !== "open" || !sock) return json(res, 503, { error: "session not open", state: state() });
       let jid = to + "@s.whatsapp.net";
+      let wa = null;
+      let waErr = null;
       try {
         const hit = await sock.onWhatsApp(to);
+        wa = hit && hit[0] ? { jid: hit[0].jid, exists: hit[0].exists } : hit;
         if (hit && hit[0] && hit[0].jid) jid = hit[0].jid;
-      } catch (e) {}
-      await sock.sendMessage(jid, { text });
-      console.log("sent", jid);
-      return json(res, 200, { ok: true, jid });
+      } catch (e) { waErr = String((e && e.message) || e).slice(0, 100); }
+      console.log("resolve", JSON.stringify({ jid, wa, waErr }));
+      try {
+        await sock.sendMessage(jid, { text });
+        console.log("sent", jid);
+        return json(res, 200, { ok: true, jid, wa, waErr });
+      } catch (e1) {
+        console.log("send1 error", String((e1 && e1.message) || e1).slice(0, 120));
+        if (jid !== to + "@s.whatsapp.net") {
+          await sock.sendMessage(to + "@s.whatsapp.net", { text });
+          console.log("sent fallback", to);
+          return json(res, 200, { ok: true, jid: to + "@s.whatsapp.net", fallback: true, wa, waErr });
+        }
+        throw e1;
+      }
     } catch (e) {
       console.log("send error", String((e && e.message) || e).slice(0, 140));
       return json(res, 500, { error: String((e && e.message) || e) });
