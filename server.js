@@ -202,6 +202,53 @@ const server = http.createServer(async (req, res) => {
 
   if (path === "/health") return json(res, 200, Object.assign({ ok: true }, state()));
 
+  /* ---- public QR page, guarded by a random token in the path ---- */
+  const qm = path.match(/^\/q\/([A-Za-z0-9_-]+)(\/.*)?$/);
+  if (qm && process.env.QR_PAGE_TOKEN && qm[1] === process.env.QR_PAGE_TOKEN) {
+    const sub = qm[2] || "";
+    const base = "/q/" + qm[1];
+    if (sub === "" || sub === "/") {
+      const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>ربط واتساب - أوبرايت</title>
+<style>body{margin:0;background:#101014;color:#e9e9ee;font-family:system-ui,Segoe UI,Tahoma,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:16px}
+img{width:min(78vw,420px);height:auto;background:#fff;border-radius:16px;padding:12px}
+h1{font-size:20px;font-weight:600;margin:0}p{opacity:.7;margin:0;font-size:14px;text-align:center;max-width:420px;line-height:1.6}
+#state{font-size:13px;opacity:.6}</style></head><body>
+<h1>ربط واتساب</h1>
+<img id="qr" alt="QR" src="${base}/qr.png">
+<p>افتح واتساب على الموبايل ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز، وصوّر الكود ده. الكود بيتجدد لوحده، سيب الصفحة مفتوحة.</p>
+<div id="state">…</div>
+<script>
+async function tick(){
+  try{
+    await fetch('${base}/ensure',{method:'POST'});
+    const r = await fetch('${base}/qr.json',{cache:'no-store'});
+    const j = await r.json();
+    document.getElementById('state').textContent = j.state==='open' ? 'متصل ✓' : (j.hasQr ? 'الكود محدّث' : 'بيجهز…');
+    if (j.hasQr) document.getElementById('qr').src = '${base}/qr.png?t=' + Date.now();
+  }catch(e){ document.getElementById('state').textContent='تعذر التحديث'; }
+}
+tick(); setInterval(tick, 4000);
+</script></body></html>`;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(html);
+    }
+    if (sub === "/qr.png") {
+      if (!currentQr) return json(res, 404, { error: "no qr", state: state() });
+      const png = await QRCode.toBuffer(currentQr, { margin: 1, width: 512, type: "png" });
+      res.writeHead(200, { "content-type": "image/png", "content-length": png.length, "cache-control": "no-store" });
+      return res.end(png);
+    }
+    if (sub === "/qr.json") {
+      return json(res, 200, { hasQr: !!currentQr, qr: currentQr || null, state: state().state, me: state().me, registered: state().registered });
+    }
+    if (sub === "/ensure") {
+      try { if (!sock) await startSocket(); } catch (e) {}
+      return json(res, 200, state());
+    }
+    return json(res, 404, { error: "not found" });
+  }
+
   if (req.headers["x-wa-key"] !== KEY || !KEY) return json(res, 403, { error: "forbidden" });
 
   if (path === "/pair" && req.method === "POST") {
