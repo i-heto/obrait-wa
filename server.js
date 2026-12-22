@@ -175,6 +175,8 @@ function state() {
     me: me || "",
     registered: !!(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered),
     hasQr: !!currentQr,
+    sock: !!sock,
+    gen: sockGen,
     pendingPairing,
     uptime: Math.round((Date.now() - startedAt) / 1000),
   };
@@ -282,10 +284,20 @@ tick(); setInterval(tick, 4000);
     if (pendingPairing) return json(res, 409, { error: "pairing already in progress", state: state() });
     try {
       pendingPairing = true;
-      await resetSession();
-      const s = await startSocket();
-      const code = await s.requestPairingCode(number);
-      console.log("pair code issued", number.slice(0, 4) + "***", String(code).length);
+      const alreadyRegistered = !!(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered);
+      if (!sock || alreadyRegistered) {
+        await resetSession();
+        await startSocket();
+      }
+      // wait until the socket has reached WhatsApp's pairing state (a QR is offered there)
+      const deadline = Date.now() + 12000;
+      while (!currentQr && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+      if (!currentQr) {
+        return json(res, 504, { error: "socket did not reach pairing state", state: state() });
+      }
+      const s2 = sock;
+      const code = await s2.requestPairingCode(number);
+      console.log("pair code issued", number.slice(0, 4) + "***", String(code).length, "gen", sockGen);
       return json(res, 200, { code, number, validForSeconds: 120, state: state() });
     } catch (e) {
       console.log("pair code error", String((e && e.message) || e).slice(0, 120));
