@@ -1,0 +1,14 @@
+{
+  "name": "obrait-wa-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "@whiskeysockets/baileys": "^6.7.9",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": { "node": ">=20" }
+}

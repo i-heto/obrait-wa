@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: obrait-wa
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: WA_KEY
+        sync: false
+      - key: STORE
+        value: turso
+      - key: TURSO_URL
+        sync: false
+      - key: TURSO_TOKEN
+        sync: false
+      - key: TURSO_PREFIX
+        value: wabridge
