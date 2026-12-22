@@ -96,6 +96,21 @@ async function authState() {
 /* ---------- socket ---------- */
 let pendingPairing = false;
 
+/* Wipe stored credentials so a pair request always starts clean. */
+async function resetSession() {
+  if (sock) { try { sock.end(undefined); } catch (e) {} sock = null; }
+  currentQr = null;
+  if (STORE === "turso") {
+    const { createClient } = require("@libsql/client");
+    const db = createClient({ url: process.env.TURSO_URL, authToken: process.env.TURSO_TOKEN });
+    const P = process.env.TURSO_PREFIX || "wabridge";
+    await db.execute(`DELETE FROM ${P}_kv`);
+  } else {
+    const fs = require("fs");
+    try { fs.rmSync(process.env.AUTH_DIR || "./auth", { recursive: true, force: true }); } catch (e) {}
+  }
+}
+
 async function startSocket() {
   if (sock) return sock;
   if (starting) return starting;
@@ -192,10 +207,9 @@ const server = http.createServer(async (req, res) => {
     const number = String(body.number || body.phone || "").replace(/\D/g, "");
     if (number.length < 8 || number.length > 15) return json(res, 400, { error: "valid number required" });
     try {
+      await resetSession();
       const s = await startSocket();
-      if (s.authState && s.authState.creds && s.authState.creds.registered) {
-        return json(res, 409, { error: "already paired", state: state() });
-      }
+      await new Promise((r) => setTimeout(r, 2500));
       pendingPairing = true;
       const code = await s.requestPairingCode(number);
       pendingPairing = false;
