@@ -97,6 +97,7 @@ async function authState() {
 /* ---------- socket ---------- */
 let pendingPairing = false;
 let sockGen = 0;
+let connState = "closed";
 let lastEnsureReset = 0;
 
 /* Close the live socket (if any) and wait for it to be gone, then wipe credentials. */
@@ -142,6 +143,7 @@ async function startSocket() {
       }
       if (u.connection === "open") {
         currentQr = null;
+        connState = "open";
         console.log("open", gen, (s.user && s.user.id) || "");
       }
       if (u.connection === "close") {
@@ -151,6 +153,7 @@ async function startSocket() {
         const loggedOut = code === DisconnectReason.loggedOut;
         const wasRegistered = !!(s.authState && s.authState.creds && s.authState.creds.registered);
         console.log("close", JSON.stringify({ gen, code, loggedOut, wasRegistered, pendingPairing }));
+        if (sock === s) connState = "closed";
         // only the live socket may clear or replace the global state
         if (sock !== s) return;
         sock = null;
@@ -159,7 +162,7 @@ async function startSocket() {
           setTimeout(() => { if (!pendingPairing && !sock) startSocket().catch(() => {}); }, 3000);
         }
       }
-      if (u.connection === "connecting") console.log("connecting", gen);
+      if (u.connection === "connecting") { connState = "connecting"; console.log("connecting", gen); }
     });
     sock = s;
     starting = null;
@@ -171,7 +174,7 @@ async function startSocket() {
 function state() {
   const me = sock && sock.user ? sock.user.id.split(":")[0] : null;
   return {
-    state: sock && sock.ws && sock.ws.readyState === 1 ? "open" : "closed",
+    state: connState,
     me: me || "",
     registered: !!(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered),
     hasQr: !!currentQr,
@@ -337,11 +340,21 @@ tick(); setInterval(tick, 4000);
     const to = String(body.to || "").replace(/\D/g, "");
     const text = String(body.text || "");
     if (!to || !text) return json(res, 400, { error: "to and text required" });
-    if (!sock) return json(res, 500, { error: "session not open" });
     try {
-      await sock.sendMessage(to + "@s.whatsapp.net", { text });
-      return json(res, 200, { ok: true });
+      if (!sock) await startSocket();
+      const deadline = Date.now() + 15000;
+      while (connState !== "open" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 400));
+      if (connState !== "open" || !sock) return json(res, 503, { error: "session not open", state: state() });
+      let jid = to + "@s.whatsapp.net";
+      try {
+        const hit = await sock.onWhatsApp(to);
+        if (hit && hit[0] && hit[0].jid) jid = hit[0].jid;
+      } catch (e) {}
+      await sock.sendMessage(jid, { text });
+      console.log("sent", jid);
+      return json(res, 200, { ok: true, jid });
     } catch (e) {
+      console.log("send error", String((e && e.message) || e).slice(0, 140));
       return json(res, 500, { error: String((e && e.message) || e) });
     }
   }
