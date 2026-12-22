@@ -299,6 +299,13 @@ tick(); setInterval(tick, 4000);
         return json(res, 504, { error: "socket did not reach pairing state", state: state() });
       }
       const s2 = sock;
+      const genAtPair = sockGen;
+      // stability gate: the socket must still be alive ten seconds after reaching the pairing state
+      await new Promise((r) => setTimeout(r, 10000));
+      if (sock !== s2 || sockGen !== genAtPair || !currentQr) {
+        console.log("pair aborted: socket not stable", JSON.stringify({ genAtPair, sockGen, hasQr: !!currentQr }));
+        return json(res, 503, { error: "socket died before code request", state: state() });
+      }
       const code = await s2.requestPairingCode(number);
       console.log("pair code issued", number.slice(0, 4) + "***", String(code).length, "gen", sockGen);
       return json(res, 200, { code, number, validForSeconds: 120, state: state() });
