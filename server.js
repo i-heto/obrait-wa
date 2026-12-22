@@ -129,21 +129,27 @@ async function startSocket() {
     s.ev.on("connection.update", async (u) => {
       if (u.qr) {
         currentQr = u.qr;
+        console.log("qr");
       }
       if (u.connection === "open") {
         currentQr = null;
+        console.log("open", (s.user && s.user.id) || "");
       }
       if (u.connection === "close") {
         const code = u.lastDisconnect && u.lastDisconnect.error && u.lastDisconnect.error.output
           ? u.lastDisconnect.error.output.statusCode
           : null;
         const loggedOut = code === DisconnectReason.loggedOut;
+        const wasRegistered = !!(s.authState && s.authState.creds && s.authState.creds.registered);
+        console.log("close", JSON.stringify({ code, loggedOut, wasRegistered, pendingPairing }));
         sock = null;
         starting = null;
-        if (!loggedOut) {
-          setTimeout(() => { startSocket().catch(() => {}); }, 3000);
+        // never churn a socket while a pairing is in flight, and only reconnect a paired session
+        if (!loggedOut && wasRegistered && !pendingPairing) {
+          setTimeout(() => { if (!pendingPairing) startSocket().catch(() => {}); }, 3000);
         }
       }
+      if (u.connection === "connecting") console.log("connecting");
     });
     sock = s;
     starting = null;
@@ -222,6 +228,7 @@ const server = http.createServer(async (req, res) => {
 
   if (path === "/pair/qr" && req.method === "POST") {
     try {
+      if (!(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered)) await resetSession();
       await startSocket();
       const deadline = Date.now() + 25000;
       while (!currentQr && Date.now() < deadline) await new Promise((r) => setTimeout(r, 400));
@@ -263,6 +270,14 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   startedAt = Date.now();
-  // try to resume an existing session on boot
-  startSocket().catch(() => {});
+  // resume only a paired session; an unpaired one waits for /pair/code or /pair/qr
+  (async () => {
+    try {
+      const { state: st } = await authState();
+      if (st.creds && st.creds.registered) await startSocket();
+      else console.log("no creds, waiting for pair");
+    } catch (e) {
+      console.log("boot auth error", String((e && e.message) || e));
+    }
+  })();
 });
