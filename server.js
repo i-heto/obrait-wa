@@ -131,7 +131,6 @@ async function startSocket() {
       version,
       auth: state,
       logger: log,
-      printQRInTerminal: false,
       browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: false,
     });
