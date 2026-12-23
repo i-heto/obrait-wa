@@ -94,6 +94,60 @@ async function authState() {
   return STORE === "turso" ? tursoAuthState() : fileAuthState();
 }
 
+/* ---------- inbox (persisted inbound messages) ---------- */
+function tursoClient() {
+  const { createClient } = require("@libsql/client");
+  return createClient({ url: process.env.TURSO_URL, authToken: process.env.TURSO_TOKEN });
+}
+const INBOX_TABLE = (process.env.TURSO_PREFIX || "wabridge") + "_inbox";
+let inboxReady = null;
+
+async function inboxDb() {
+  if (STORE !== "turso") return null;
+  if (!inboxReady) {
+    const db = tursoClient();
+    inboxReady = db.execute(
+      `CREATE TABLE IF NOT EXISTS ${INBOX_TABLE} (seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT UNIQUE, ts INTEGER, sender TEXT, text TEXT)`
+    ).then(() => db).catch(() => null);
+  }
+  return inboxReady;
+}
+
+function messageText(m) {
+  if (!m) return "";
+  return (
+    m.conversation ||
+    (m.extendedTextMessage && m.extendedTextMessage.text) ||
+    (m.imageMessage && m.imageMessage.caption) ||
+    (m.videoMessage && m.videoMessage.caption) ||
+    (m.audioMessage ? "[voice note]" : "") ||
+    (m.documentMessage ? "[document]" : "") ||
+    ""
+  );
+}
+
+async function storeInbound(msgs) {
+  const db = await inboxDb();
+  if (!db) return;
+  for (const m of msgs) {
+    const key = m.key || {};
+    if (key.fromMe) continue;
+    const jid = key.remoteJid || "";
+    if (!jid || jid === "status@broadcast") continue;
+    const text = messageText(m.message);
+    if (!text) continue;
+    const ts = Number(m.messageTimestamp || 0) * 1000 || Date.now();
+    const id = key.id || "";
+    if (!id) continue;
+    try {
+      await db.execute({
+        sql: `INSERT OR IGNORE INTO ${INBOX_TABLE} (msg_id, ts, sender, text) VALUES (?,?,?,?)`,
+        args: [id, ts, jid, String(text).slice(0, 4000)],
+      });
+    } catch (e) {}
+  }
+}
+
 /* ---------- socket ---------- */
 let pendingPairing = false;
 let sockGen = 0;
@@ -135,6 +189,10 @@ async function startSocket() {
       syncFullHistory: false,
     });
     s.ev.on("creds.update", saveCreds);
+    s.ev.on("messages.upsert", (u) => {
+      if (!u || !u.messages) return;
+      storeInbound(u.messages).catch(() => {});
+    });
     s.ev.on("connection.update", async (u) => {
       if (u.qr) {
         currentQr = u.qr;
@@ -339,6 +397,24 @@ tick(); setInterval(tick, 4000);
     const png = await QRCode.toBuffer(currentQr, { margin: 1, width: 512, type: "png" });
     res.writeHead(200, { "content-type": "image/png", "content-length": png.length });
     return res.end(png);
+  }
+
+  if (path === "/inbox" && req.method === "GET") {
+    const since = Number(url.searchParams.get("since") || 0) || 0;
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 200) || 200));
+    const db = await inboxDb();
+    if (!db) return json(res, 200, { ok: true, messages: [], cursor: since, note: "inbox persistence disabled" });
+    try {
+      const r = await db.execute({
+        sql: `SELECT seq, msg_id, ts, sender, text FROM ${INBOX_TABLE} WHERE seq > ? ORDER BY seq ASC LIMIT ?`,
+        args: [since, limit],
+      });
+      const messages = r.rows.map((x) => ({ id: String(x.msg_id), ts: Number(x.ts), sender: String(x.sender), text: String(x.text) }));
+      const cursor = messages.length ? Number(r.rows[r.rows.length - 1].seq) : since;
+      return json(res, 200, { ok: true, messages, cursor });
+    } catch (e) {
+      return json(res, 500, { error: String((e && e.message) || e) });
+    }
   }
 
   if (path === "/send" && req.method === "POST") {
